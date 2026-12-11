@@ -1,0 +1,360 @@
+import {useEffect, useState} from 'react';
+
+const WEEKDAYS = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+
+function formatDate(isoDate) {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  const weekday = WEEKDAYS[date.getDay()];
+  const dd = String(day).padStart(2, '0');
+  const mm = String(month).padStart(2, '0');
+  return `${weekday}, ${dd}/${mm}`;
+}
+
+export default function MyBookings({onBookRoom}) {
+  const [bookings, setBookings] = useState([]);
+  const [rooms, setRooms] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [confirmingId, setConfirmingId] = useState(null);
+  const [cancellingId, setCancellingId] = useState(null);
+  const [editingId, setEditingId] = useState(null);
+  const [savingId, setSavingId] = useState(null);
+  const [editStartTime, setEditStartTime] = useState('');
+  const [editEndTime, setEditEndTime] = useState('');
+  const [editError, setEditError] = useState('');
+  const [changingRoomId, setChangingRoomId] = useState(null);
+  const [targetRoomId, setTargetRoomId] = useState('');
+  const [roomChangeError, setRoomChangeError] = useState('');
+  const [roomChangeNotice, setRoomChangeNotice] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      fetch('/api/bookings?owner=Nam').then((response) => {
+        if (!response.ok) throw new Error('Không tải được danh sách lịch');
+        return response.json();
+      }),
+      fetch('/api/rooms').then((response) => {
+        if (!response.ok) throw new Error('Không tải được danh sách phòng');
+        return response.json();
+      }),
+    ])
+      .then(([bookingsData, roomsData]) => {
+        if (active) {
+          setBookings(bookingsData);
+          setRooms(roomsData);
+          setLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err.message);
+          setLoading(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const cancelBooking = async (id) => {
+    setCancellingId(id);
+    setError('');
+    try {
+      const response = await fetch(`/api/bookings/${id}/cancel`, {method: 'PATCH'});
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || 'Không thể hủy lịch');
+      }
+      setBookings((prev) => prev.filter((item) => item.id !== id));
+      setConfirmingId(null);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
+  const startEditing = (booking) => {
+    setConfirmingId(null);
+    setChangingRoomId(null);
+    setRoomChangeError('');
+    setRoomChangeNotice('');
+    setEditingId(booking.id);
+    setEditStartTime(booking.startTime);
+    setEditEndTime(booking.endTime);
+    setEditError('');
+  };
+
+  const cancelEditing = () => {
+    setEditingId(null);
+    setEditError('');
+  };
+
+  const startChangingRoom = (booking) => {
+    setConfirmingId(null);
+    setEditingId(null);
+    setEditError('');
+    const alternativeRooms = rooms.filter((room) => room.id !== booking.roomId);
+    setChangingRoomId(booking.id);
+    setTargetRoomId(alternativeRooms.length > 0 ? String(alternativeRooms[0].id) : '');
+    setRoomChangeError('');
+    setRoomChangeNotice('');
+  };
+
+  const cancelChangingRoom = () => {
+    setChangingRoomId(null);
+    setTargetRoomId('');
+    setRoomChangeError('');
+    setRoomChangeNotice('');
+  };
+
+  const handleRoomChangePreview = (event) => {
+    event.preventDefault();
+    if (!targetRoomId) {
+      setRoomChangeError('Vui lòng chọn phòng đích.');
+      setRoomChangeNotice('');
+      return;
+    }
+    const selectedRoom = rooms.find((room) => String(room.id) === String(targetRoomId));
+    setRoomChangeError('');
+    setRoomChangeNotice(
+      `Đã chọn ${selectedRoom ? selectedRoom.name : 'phòng mới'} (chưa lưu — phần gọi API lưu đổi phòng sẽ làm ở bước tiếp theo).`,
+    );
+  };
+
+  const saveTimeChange = async (event, id) => {
+    event.preventDefault();
+    if (!editStartTime || !editEndTime) {
+      setEditError('Vui lòng chọn đầy đủ giờ bắt đầu và giờ kết thúc.');
+      return;
+    }
+    if (editEndTime <= editStartTime) {
+      setEditError('Giờ kết thúc phải sau giờ bắt đầu.');
+      return;
+    }
+    setSavingId(id);
+    setEditError('');
+    try {
+      const response = await fetch(`/api/bookings/${id}/reschedule`, {
+        method: 'PATCH',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({startTime: editStartTime, endTime: editEndTime}),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(result.error || 'Không thể đổi giờ');
+      }
+      setBookings((prev) =>
+        prev
+          .map((item) => (item.id === id ? result.booking : item))
+          .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime)),
+      );
+      setEditingId(null);
+    } catch (err) {
+      setEditError(err.message);
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  if (loading) {
+    return <p className="status-text">Đang tải lịch đặt phòng...</p>;
+  }
+
+  const normalizedQuery = searchQuery.trim().toLocaleLowerCase('vi');
+  const filteredBookings = normalizedQuery
+    ? bookings.filter((booking) => booking.title.toLocaleLowerCase('vi').includes(normalizedQuery))
+    : bookings;
+
+  return (
+    <section className="my-bookings">
+      {error && <p className="error-text">{error}</p>}
+      {bookings.length === 0 ? (
+        <div className="empty-state">
+          <p>Bạn chưa có lịch đặt phòng nào.</p>
+          <button type="button" className="btn-primary" onClick={onBookRoom}>
+            Đặt phòng
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="booking-search">
+            <label htmlFor="booking-search-input">Tìm theo nội dung</label>
+            <input
+              id="booking-search-input"
+              type="search"
+              placeholder="Nhập nội dung cuộc họp..."
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+          </div>
+          {filteredBookings.length === 0 ? (
+            <div className="empty-state">
+              <p>Không tìm thấy lịch phù hợp</p>
+            </div>
+          ) : (
+            <div className="booking-list">
+              {filteredBookings.map((booking) => {
+            const isEditing = editingId === booking.id;
+            const isChangingRoom = changingRoomId === booking.id;
+            const isConfirming = confirmingId === booking.id;
+            const alternativeRooms = rooms.filter((room) => room.id !== booking.roomId);
+
+            return (
+              <article key={booking.id} className="booking-card">
+                <div className="booking-card-main">
+                  <div className="booking-info">
+                    <h2 className="booking-title">{booking.title}</h2>
+                    <p className="booking-room">{booking.roomName}</p>
+                    <p className="booking-time">
+                      {formatDate(booking.date)} · {booking.startTime}–{booking.endTime}
+                    </p>
+                  </div>
+                  <div className="booking-actions">
+                    {isConfirming ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          disabled={cancellingId === booking.id}
+                          onClick={() => cancelBooking(booking.id)}
+                        >
+                          Chắc chắn hủy
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={cancellingId === booking.id}
+                          onClick={() => setConfirmingId(null)}
+                        >
+                          Giữ lại
+                        </button>
+                      </>
+                    ) : (
+                      !isEditing &&
+                      !isChangingRoom && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => startChangingRoom(booking)}
+                          >
+                            Đổi phòng
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => startEditing(booking)}
+                          >
+                            Đổi giờ
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => {
+                              setEditingId(null);
+                              setEditError('');
+                              setChangingRoomId(null);
+                              setRoomChangeError('');
+                              setRoomChangeNotice('');
+                              setConfirmingId(booking.id);
+                            }}
+                          >
+                            Hủy lịch
+                          </button>
+                        </>
+                      )
+                    )}
+                  </div>
+                </div>
+                {isChangingRoom && (
+                  <form className="booking-edit-form" onSubmit={handleRoomChangePreview}>
+                    <p className="booking-change-room-meta">
+                      Giữ nguyên giờ: {formatDate(booking.date)} · {booking.startTime}–{booking.endTime} · Phòng hiện tại:{' '}
+                      <strong>{booking.roomName}</strong>
+                    </p>
+                    <div className="booking-edit-fields">
+                      <label>
+                        Phòng mới
+                        <select
+                          value={targetRoomId}
+                          onChange={(event) => {
+                            setTargetRoomId(event.target.value);
+                            setRoomChangeError('');
+                            setRoomChangeNotice('');
+                          }}
+                          disabled={alternativeRooms.length === 0}
+                        >
+                          {alternativeRooms.length === 0 ? (
+                            <option value="">Không có phòng khác</option>
+                          ) : (
+                            alternativeRooms.map((room) => (
+                              <option key={room.id} value={room.id}>
+                                {room.name} ({room.capacity} người)
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </label>
+                    </div>
+                    {roomChangeError && <p className="booking-edit-error">{roomChangeError}</p>}
+                    {roomChangeNotice && <p className="booking-edit-notice">{roomChangeNotice}</p>}
+                    <div className="booking-edit-actions">
+                      <button type="submit" className="btn-primary" disabled={alternativeRooms.length === 0}>
+                        Lưu phòng
+                      </button>
+                      <button type="button" className="btn-secondary" onClick={cancelChangingRoom}>
+                        Đóng
+                      </button>
+                    </div>
+                  </form>
+                )}
+                {isEditing && (
+                  <form className="booking-edit-form" onSubmit={(event) => saveTimeChange(event, booking.id)}>
+                    <div className="booking-edit-fields">
+                      <label>
+                        Từ
+                        <input
+                          type="time"
+                          value={editStartTime}
+                          onChange={(event) => setEditStartTime(event.target.value)}
+                        />
+                      </label>
+                      <label>
+                        Đến
+                        <input
+                          type="time"
+                          value={editEndTime}
+                          onChange={(event) => setEditEndTime(event.target.value)}
+                        />
+                      </label>
+                    </div>
+                    {editError && <p className="booking-edit-error">{editError}</p>}
+                    <div className="booking-edit-actions">
+                      <button type="submit" className="btn-primary" disabled={savingId === booking.id}>
+                        Lưu giờ
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={savingId === booking.id}
+                        onClick={cancelEditing}
+                      >
+                        Đóng
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </article>
+            );
+          })}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
